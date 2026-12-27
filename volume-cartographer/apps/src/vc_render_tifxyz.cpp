@@ -852,13 +852,15 @@ const vcr::zarr::PyramidOptions kRenderPyramid{5, {1, 2, 2}};
 // scales are physical: Z = baseVoxelSize * sliceStep, Y/X = baseVoxelSize /
 // pixelsPerVoxel, and the axes carry `voxelUnit`. Without one they state only each
 // level's factor over level 0 and no unit, as OME-NGFF 0.4 asks, and say why.
+// `flip_normals` is whether the layers were sampled along the negated normal; `layer_order` is set only when
+// --auto-flip-normals established it ("toward_scroll_centre": layer numbers grow toward the scroll centre).
 void writeZarrAttrs(const std::filesystem::path& outDir,
                     const std::filesystem::path& volPath, int groupIdx,
                     size_t baseZ, double sliceStep, double accumStep,
                     const std::string& accumTypeStr, size_t accumSamples,
                     const cv::Size& canvasSize, size_t CZ, size_t CH, size_t CW,
                     double baseVoxelSize, const std::string& voxelUnit,
-                    double pixelsPerVoxel)
+                    double pixelsPerVoxel, bool flipNormals, const std::string& layerOrder)
 {
     vcr::zarr::MultiscalesOptions ome;
     ome.name = "render";
@@ -882,7 +884,10 @@ void writeZarrAttrs(const std::filesystem::path& outDir,
                           {"canvas_size", {canvasSize.width, canvasSize.height}},
                           {"chunk_size", {int(CZ), int(CH), int(CW)}},
                           {"note_axes_order", "ZYX (slice, row, col)"},
-                          {"multiscales", vcr::zarr::Json::array({std::move(multiscales)})}};
+                          {"multiscales", vcr::zarr::Json::array({std::move(multiscales)})},
+                          {"flip_normals", flipNormals}};
+    if (!layerOrder.empty())
+        attrs["layer_order"] = layerOrder;
     if (accumSamples > 0) {
         attrs["accum_step"] = accumStep;
         attrs["accum_type"] = accumTypeStr;
@@ -1109,7 +1114,8 @@ int main(int argc, char *argv[])
         ("flip-normals", po::bool_switch()->default_value(false), "Negate surface normals (reverses slice ordering along the normal)")
         ("auto-flip-normals", po::bool_switch()->default_value(false),
             "Estimate the scroll centre from the full surface around the scan's z axis. Flip if the rendered "
-            "part's normals point away from it. Stops with an error if that part is too flat or too mixed to tell")
+            "part's normals point away from it, and records layer_order in the zarr's attributes. Stops with an error "
+            "if that part is too flat or too mixed to tell")
         // The output size comes from the surface's scale (meta.json). A surface whose measured vertex spacing is more
         // than kScaleTolerance off that scale is rendered anyway with a warning; this switch stops with an error instead.
         ("strict-scale", po::bool_switch()->default_value(false), "Stop with an error instead of rendering a surface whose scale disagrees with its measured vertex spacing by more than 10%")
@@ -1782,6 +1788,10 @@ int main(int argc, char *argv[])
                           "centre. Render that part separately to check it\n", 100.0 * (1.0 - agree));
         }
 
+        // The layer orientation this surface is rendered with, recorded in the zarr's attributes.
+        const bool flipNormals = prepared ? prepared->flipNormals : g_flipNormals;
+        const std::string layerOrder = prepared ? "toward_scroll_centre" : "";
+
         const int rotQuad = rotQuadGlobal;
 
         // Determine output dtype
@@ -1826,7 +1836,7 @@ int main(int argc, char *argv[])
 
                 writeZarrAttrs(outFilePath, vol_path, group_idx, baseZ, slice_step, accum_step,
                                accum_type_str, accumOffsets.size(), outXY, baseZ, CH, CW,
-                               render_level_voxel_size, zarr_voxel_unit, tgt_scale);
+                               render_level_voxel_size, zarr_voxel_unit, tgt_scale, flipNormals, layerOrder);
                 return true;
             } else if (numParts > 1) {
                 if (!vcr::zarr::isLocalZarrArray(std::filesystem::path(zarrOutputArg) / "0")) {
@@ -1955,7 +1965,7 @@ int main(int argc, char *argv[])
             if (numParts <= 1) {
                 writeZarrAttrs(outFilePath, vol_path, group_idx, baseZ, slice_step, accum_step,
                                accum_type_str, accumOffsets.size(), outXY, baseZ, CH, CW,
-                               render_level_voxel_size, zarr_voxel_unit, tgt_scale);
+                               render_level_voxel_size, zarr_voxel_unit, tgt_scale, flipNormals, layerOrder);
             }
         }
         return true;

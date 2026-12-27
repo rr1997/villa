@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from vesuvius.ink_detection.data.normalization import normalize_image
+from vesuvius.ink_detection.inference.layer_order import run_directions
 
 import argparse
 import json
@@ -1471,10 +1472,21 @@ def infer_single_zarr(
         shutil.rmtree(temporary, ignore_errors=True)
 
 
-def resolve_run_directions(direction: str) -> tuple[str, ...]:
-    """Expand the CLI direction to concrete ordered runs."""
+def resolve_run_directions(
+    direction: str, input_zarr: str | Path | None = None
+) -> tuple[str, ...]:
+    """Expand the CLI direction to concrete ordered runs; ``auto`` reads the input's recorded layer order."""
 
-    return ("forward", "reverse") if direction == "both" else (direction,)
+    runs = run_directions(direction, input_zarr)
+    if direction == "auto":
+        LOGGER.info(
+            "direction=auto for %s: %s",
+            input_zarr,
+            "forward (recorded layer_order toward_scroll_centre)"
+            if runs == ("forward",)
+            else "both (no recorded layer order)",
+        )
+    return runs
 
 
 def resolve_single_output_path(
@@ -1485,7 +1497,7 @@ def resolve_single_output_path(
 ) -> Path:
     """Append only the reverse suffix for a two-direction single run."""
 
-    if requested_direction != "both" or direction == "forward":
+    if requested_direction not in ("both", "auto") or direction == "forward":
         return output_tiff
     return output_tiff.with_name(
         f"{output_tiff.stem}_{direction}{output_tiff.suffix}"
@@ -1553,7 +1565,7 @@ def infer_folder(
             LOGGER.warning("Skipping %s: %s", segment_dir, exc)
             skipped_count += 1
             continue
-        for direction in resolve_run_directions(args.direction):
+        for direction in resolve_run_directions(args.direction, input_zarr):
             name_prefix = (
                 f"{prefix}{segment_dir.name}_{checkpoint_stem}_{direction}_"
             )
@@ -1701,7 +1713,13 @@ def parse_args(argv: Sequence[str] | None = None):
     parser.add_argument("--layer-end", type=int)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument(
-        "--direction", choices=("forward", "reverse", "both"), default="forward"
+        "--direction",
+        choices=("forward", "reverse", "both", "auto"),
+        default="forward",
+        help=(
+            "Layer order(s) to run. auto runs forward when the render recorded "
+            "layer_order=toward_scroll_centre (vc_render_tifxyz --auto-flip-normals), else both."
+        ),
     )
     parser.add_argument(
         "--amp-dtype",
@@ -1762,7 +1780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.folder is not None:
         infer_folder(args, configured, device=device)
     else:
-        for direction in resolve_run_directions(args.direction):
+        for direction in resolve_run_directions(args.direction, args.input_zarr):
             infer_single_zarr(
                 args=args,
                 input_zarr=args.input_zarr,
